@@ -27,7 +27,7 @@ From CertiRocq.Common Require Import AstCommon.
 From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten
      LambdaANF_to_LLVM_statement LLVM_interp_lemmas LLVM_call_lemmas LLVM_convert
      LLVM_exp_lemmas LLVM_mem_lemmas LLVM_emit_syntax LLVM_emit_facts.
-From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_instr_lemmas LLVM_sim.
+From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_instr_lemmas LLVM_sim Hoist Hoist_flat Hoist_emit.
 
 From Vellvm Require Import
   Utils Syntax Params
@@ -1073,6 +1073,310 @@ Section CasesRead.
       + eapply LLVM_sim.env_rel_noflat; [exact Hok| |exact Hnfb].
         apply LLVM_sim.env_rel_write; [exact Henva|].
         intros x _ _. eapply LLVM_sim.env_ok_not_ntmp; exact Hok.
+  Qed.
+
+  (* ---------------------------------------------------------------- *)
+  (** *** Entry blocks with hoisted allocas ([LLVM_sim.sim_entry]) *)
+
+  Notation sim_entry := (LLVM_sim.sim_entry cenv prim_of fds heap_inv G ctx tinfo main).
+  Notation sim_result_x := (LLVM_sim.sim_result_x cenv fds heap_inv G tinfo).
+
+  Lemma sim_result_x_eutt st stk fp rs vs v X t t' :
+    t ≈ t' -> sim_result_x st stk fp rs vs v X t' -> sim_result_x st stk fp rs vs v X t.
+  Proof.
+    intros E [(k & H)|(st' & sf' & z & H & R)].
+    - left. exists k. etransitivity; [exact E|exact H].
+    - right. exists st', sf', z. split; [|exact R]. unfold returns. etransitivity; [exact E|exact H].
+  Qed.
+
+  Lemma rsv_inv_frame st fp rs sf sf' X A :
+    LLVM_sim.rsv_inv st fp rs sf X A ->
+    (forall i, In i A -> RM.find (LLVM_sim.alloca_reg i) (stack_vars sf') = RM.find (LLVM_sim.alloca_reg i) (stack_vars sf)) ->
+    LLVM_sim.rsv_inv st fp rs sf' X A.
+  Proof.
+    intros (H1 & H2 & H5 & H3 & H4) HA. split; [|split; [|split; [|split; [exact H3|exact H4]]]].
+    - apply Forall_forall. intros i Hi. rewrite Forall_forall in H1. destruct (H1 i Hi) as (p & Hb & Hp).
+      exists p. split; [unfold LLVM_sim.rsv_block in *; rewrite HA by exact Hi; exact Hb|exact Hp].
+    - assert (Hgen : forall l, (forall i, In i l -> In i A) -> ForallOrdPairs (LLVM_sim.rsv_disj sf) l ->
+                       ForallOrdPairs (LLVM_sim.rsv_disj sf') l).
+      { induction l as [|i l IHl]; intros Hs H; [constructor|].
+        inversion H as [|? ? Hi Hl]; subst. constructor.
+        - apply Forall_forall. intros j Hj p q Hp Hq. rewrite Forall_forall in Hi.
+          unfold LLVM_sim.rsv_block in Hp, Hq.
+          rewrite HA in Hp by (apply Hs; left; reflexivity). rewrite HA in Hq by (apply Hs; right; exact Hj).
+          exact (Hi j Hj p q Hp Hq).
+        - apply IHl; [intros j Hj; apply Hs; right; exact Hj|exact Hl]. }
+      apply Hgen; [auto|exact H2].
+    - assert (Hgen : forall l, (forall i, In i l -> In i A) -> ForallOrdPairs (LLVM_sim.rsv_before sf) l ->
+                       ForallOrdPairs (LLVM_sim.rsv_before sf') l).
+      { induction l as [|i l IHl]; intros Hs H; [constructor|].
+        inversion H as [|? ? Hi Hl]; subst. constructor.
+        - apply Forall_forall. intros j Hj p q Hp Hq. rewrite Forall_forall in Hi.
+          unfold LLVM_sim.rsv_block in Hp, Hq.
+          rewrite HA in Hp by (apply Hs; left; reflexivity). rewrite HA in Hq by (apply Hs; right; exact Hj).
+          exact (Hi j Hj p q Hp Hq).
+        - apply IHl; [intros j Hj; apply Hs; right; exact Hj|exact Hl]. }
+      apply Hgen; [auto|exact H5].
+  Qed.
+
+  (** The allocas of an entry block are named [ssname k j] with [fresh <= k]. *)
+  Lemma hd_allocas_regs env chunk e fresh blks f' :
+    tr env chunk e fresh = (blks, f') ->
+    forall i, In i (LLVM_sim.hd_allocas blks) ->
+      exists k j, LLVM_sim.alloca_reg i = ssname k j /\ (fresh <= k)%positive.
+  Proof.
+    intros Htr i Hi.
+    destruct (Hoist_emit.tr_allocas_ok (ord_of cenv) (arity_of cenv) prim_of fs e env chunk fresh blks f' Htr) as [Hsh _].
+    unfold LLVM_sim.hd_allocas in Hi. rewrite cblock_eq in Hi. cbn [blk_code] in Hi.
+    rewrite Hoist_flat.ccode_filter_static, ccode_eq in Hi. apply in_map_iff in Hi.
+    destruct Hi as (i0 & <- & Hi0).
+    assert (Hi0' : In i0 (filter Hoist.is_static_alloca (Hoist_emit.hd_code blks))) by (destruct blks; exact Hi0).
+    rewrite Forall_forall in Hsh. destruct (Hsh i0 Hi0') as (k & j & t & -> & Hk & _).
+    exists k, j. split; [reflexivity|exact Hk].
+  Qed.
+
+  Lemma filter_other_id (l : code dtyp) :
+    filter Hoist.is_static_alloca l = [] -> filter LLVM_sim.other_instr l = l.
+  Proof.
+    induction l as [|i l IH]; [reflexivity|]. cbn. unfold LLVM_sim.other_instr at 1.
+    destruct (Hoist.is_static_alloca i); [discriminate|]. intros H. cbn. f_equal. apply IH, H.
+  Qed.
+
+  (** An expression whose entry block has no alloca: [sim_stmt] gives
+      [sim_entry]. *)
+  Lemma sim_entry_lift rho e v :
+    (forall env fresh blks f', tr env 0%N e fresh = (blks, f') -> LLVM_sim.hd_allocas blks = []) ->
+    sim_stmt rho e v -> sim_entry rho e v.
+  Proof.
+    intros Hno H env fresh blks f' B va c st sf stk fp rs vs X Hbo Hsub Hub Hdis Hok Htr Hbl HI Htl Henv _.
+    unfold LLVM_sim.hd_rest. rewrite filter_other_id by exact (Hno _ _ _ _ Htr).
+    assert (Et : LLVM_sim.tail_of va B (LLVM_sim.flatB (cblock (LLVM_sim.hd_blk blks)) c) =
+                 ITree.bind (denote_code (blk_code (LLVM_sim.flatB (cblock (LLVM_sim.hd_blk blks)) c)) va ;;
+                             denote_terminator (blk_term (LLVM_sim.flatB (cblock (LLVM_sim.hd_blk blks)) c)))
+                   (LLVM_sim.continue va B (blk_id (LLVM_sim.hd_blk blks))))
+      by (unfold LLVM_sim.tail_of; rewrite LLVM_sim.flatB_id, cblock_eq; reflexivity).
+    eapply (sim_result_x_eutt _ _ _ _ _ _ _ _
+              (interp_mcfg (interp_mrec ctx (LLVM_sim.tail_of va B (LLVM_sim.flatB (cblock (LLVM_sim.hd_blk blks)) c)))
+                           (st, ((sf, stk), G)))).
+    - rewrite Et. symmetry.
+      exact (Flatten_sem.flat_block_tail ctx va (cblock (LLVM_sim.hd_blk blks)) c _ _).
+    - apply LLVM_sim.sim_result_x_of. eapply H; eauto.
+      destruct HI as (_ & (_ & _ & alloc & limit & Ha & Hl & _ & Hle & _) & _).
+      exists alloc, limit. split; [exact Ha|]. split; [exact Hl|]. change (Z.of_N 0) with 0. lia.
+  Qed.
+
+  Lemma sim_entry_halt rho x v : sim_stmt rho (Ehalt x) v -> sim_entry rho (Ehalt x) v.
+  Proof.
+    apply sim_entry_lift. intros env fresh blks f' Htr. rewrite tr_halt in Htr. injection Htr as <- <-. reflexivity.
+  Qed.
+
+  Lemma sim_entry_app rho f ft ys v : sim_stmt rho (Eapp f ft ys) v -> sim_entry rho (Eapp f ft ys) v.
+  Proof.
+    apply sim_entry_lift. intros env fresh blks f' Htr. rewrite tr_app in Htr. injection Htr as <- <-. reflexivity.
+  Qed.
+
+  Lemma sim_entry_case rho y arms v : sim_stmt rho (Ecase y arms) v -> sim_entry rho (Ecase y arms) v.
+  Proof.
+    apply sim_entry_lift. intros env fresh blks f' Htr.
+    destruct (arm_loop_d (fun ae fr => tr env 0%N ae fr) (ord_of cenv) (arity_of cenv) arms fresh) as [[ab ae] f1] eqn:Ha.
+    rewrite (tr_case (ord_of cenv) (arity_of cenv) prim_of fs env 0%N y arms fresh ab ae f1 Ha) in Htr.
+    injection Htr as <- <-. reflexivity.
+  Qed.
+
+  (** A straight-line construct binding [x], at the head of an entry block. *)
+  Lemma sim_prepend_bind_entry (e e' : exp) (x : var) (ins : nenv -> instr typ) rho v' v :
+    (forall env chunk fresh blks f', tr env chunk e' fresh = (blks, f') ->
+       tr env chunk e fresh = (prepend_code [(IId (Raw (Zpos x)), ins env, [])] blks, f')) ->
+    (forall env, Hoist.is_static_alloca (IId (Raw (Zpos x)), ins env, []) = false) ->
+    dsubterm_e e' e ->
+    (forall fds' e0, e <> Efun fds' e0) ->
+    (body_ok cenv e -> body_ok cenv e') ->
+    (unique_bindings e -> unique_bindings e' /\ ~ bound_var e' x) ->
+    bound_var e x ->
+    (forall z, bound_var e' z -> bound_var e z) ->
+    (forall z, occurs_free e' z -> z <> x -> occurs_free e z) ->
+    (forall env fresh sf st stk va,
+       LLVM_sim.env_ok (occurs_free e) env fresh ->
+       env_rel (occurs_free e) rho env sf st ->
+       exists zi, stable_repr st v' zi /\
+         let ci := (IId (Raw (Zpos x)), cinstr (ins env), []) in
+         Flatten_sem.instr_ok ci /\ Flatten_sem.instr_evals st sf stk G ci /\
+         LLVM_instr_lemmas.runs ctx (denote_instr ci va) (st, ((sf, stk), G))
+           (st, ((upd_local_sf sf (Maps.add (Raw (Zpos x)) (I64 zi) (stack_vars sf)), stk), G)) tt) ->
+    sim_entry (M.set x v' rho) e' v -> sim_entry rho e v.
+  Proof.
+    intros Hshape Hst Hds Hnf Hbo' Hub' Hbx Hbv Hfv Hsem IH
+      env fresh blks f' B va c st sf stk fp rs vs X Hbo Hsub Hub Hdis Hok Htr Hbl HI Htl Henv Hrsv.
+    destruct (tr env 0%N e' fresh) as [blks' f''] eqn:Ht'.
+    rewrite (Hshape _ _ _ _ _ Ht') in Htr. injection Htr as <- <-.
+    destruct blks' as [|b' rest].
+    { exfalso. eapply co_ne; [eapply translate_cfg_ok; exact Ht'|reflexivity]. }
+    assert (Hprog_ub : unique_bindings (Efun fds main)) by (destruct Hprog as (_ & _ & _ & H & _); exact H).
+    destruct (Hub' Hub) as [Hub1 Hxe'].
+    assert (HxS : ~ occurs_free e x) by (intros H; destruct Hdis as [D]; apply (D x); split; auto).
+    assert (Hfunx : is_fun fs x = false).
+    { eapply bound_not_fun; [exact Hprog_ub|exact Hsub|exact Hnf|exact Hbx]. }
+    destruct (Hsem env fresh sf st stk va Hok Henv) as (zi & Hzi & Hiok & Hiev & Hrun).
+    set (ci := (IId (Raw (Zpos x)), cinstr (ins env), [])) in *.
+    assert (Hci : Hoist.is_static_alloca ci = false).
+    { pose proof (Hoist_flat.ccode_static (IId (Raw (Zpos x)), ins env, [])) as E. rewrite Hst in E. exact E. }
+    (* the entry block of [e]: the binding, then that of [e'] *)
+    assert (Hcode : blk_code (cblock (LLVM_sim.hd_blk (prepend_code [(IId (Raw (Zpos x)), ins env, [])] (b' :: rest)))) =
+                    ci :: blk_code (cblock (LLVM_sim.hd_blk (b' :: rest)))).
+    { cbn [prepend_code LLVM_sim.hd_blk]. rewrite !cblock_eq. cbn [blk_code app]. rewrite ccode_cons. reflexivity. }
+    assert (Hterm : blk_term (cblock (LLVM_sim.hd_blk (prepend_code [(IId (Raw (Zpos x)), ins env, [])] (b' :: rest)))) =
+                    blk_term (cblock (LLVM_sim.hd_blk (b' :: rest))))
+      by (cbn [prepend_code LLVM_sim.hd_blk]; rewrite !cblock_eq; reflexivity).
+    assert (Hid : blk_id (LLVM_sim.hd_blk (prepend_code [(IId (Raw (Zpos x)), ins env, [])] (b' :: rest))) =
+                  blk_id (LLVM_sim.hd_blk (b' :: rest))) by reflexivity.
+    assert (Hal : LLVM_sim.hd_allocas (prepend_code [(IId (Raw (Zpos x)), ins env, [])] (b' :: rest)) =
+                  LLVM_sim.hd_allocas (b' :: rest)).
+    { unfold LLVM_sim.hd_allocas. rewrite Hcode. cbn [filter]. rewrite Hci. reflexivity. }
+    unfold LLVM_sim.hd_rest. rewrite Hcode, Hterm, Hid. cbn [filter]. unfold LLVM_sim.other_instr at 1. rewrite Hci.
+    cbn [negb]. rewrite Hal in Hrsv.
+    destruct (Flatten_sem.flat_tail_instr ctx va c c ci (filter LLVM_sim.other_instr (blk_code (cblock (LLVM_sim.hd_blk (b' :: rest)))))
+                (blk_term (cblock (LLVM_sim.hd_blk (b' :: rest)))) (LLVM_sim.continue va B (blk_id (LLVM_sim.hd_blk (b' :: rest))))
+                st sf sf stk G st _ stk G Hiok Hiev (Pos.le_refl _) (Flatten_sem.agree_except_refl _ _ _) Hrun)
+      as (Hc1 & sf1' & Hag & E).
+    eapply sim_result_x_eutt; [exact E|].
+    set (sf1 := upd_local_sf sf (Maps.add (Raw (Zpos x)) (I64 zi) (stack_vars sf))) in *.
+    assert (Hnf1 : Flatten_sem.agree_noflat sf1 sf1') by (eapply Flatten_sem.agree_except_noflat'; exact Hag).
+    assert (Hbv_dead : forall z, bound_var e' z -> ~ occurs_free e z).
+    { intros z Hz H. destruct Hdis as [D]. apply (D z). split; auto. }
+    apply (IH (env_restrict e' env) fresh (b' :: rest) f'' B va _ st sf1' stk fp rs vs X).
+    - apply Hbo', Hbo.
+    - eapply rt_trans; [apply rt_step; exact Hds|exact Hsub].
+    - exact Hub1.
+    - constructor. intros z [z' Hb Hf]. destruct (Pos.eq_dec z' x) as [->|Hne]; [contradiction|].
+      destruct Hdis as [D]. apply (D z'). split; auto.
+    - eapply env_ok_restrict; [exact Hok|lia].
+    - rewrite <- (tr_restrict _ _ _ _ (occurs_free e) env fresh); [exact Ht'|exact Hok|exact Hbv_dead].
+    - exact Hbl.
+    - exact HI.
+    - eapply LLVM_sim.tinfo_local_noflat; [|exact Hnf1].
+      apply LLVM_sim.tinfo_local_write; [exact Htl|discriminate].
+    - apply env_rel_restrict.
+      eapply LLVM_sim.env_rel_noflat; [exact Hok| |exact Hnf1].
+      eapply LLVM_sim.env_rel_bind; [exact Henv| | | |exact Hfunx|exact Hzi].
+      + intros y Hy. destruct (Pos.eq_dec y x) as [->|Hne]; [left; reflexivity|right; apply Hfv; auto].
+      + intros y Hy _. eapply (LLVM_sim.env_ok_not_pos cenv prim_of); [exact Hok|exact HxS|exact Hy|].
+        intros ->. contradiction.
+      + destruct (Hok x) as [_ H2]. apply H2, HxS.
+    - eapply rsv_inv_frame; [exact Hrsv|]. intros i Hi.
+      destruct (hd_allocas_regs env 0%N e' fresh (b' :: rest) f'' Ht' i Hi) as (k & j & Er & _).
+      rewrite Er, (Hnf1 _ (Flatten_sem.is_flat_ssname k j)). unfold sf1.
+      rewrite LLVM_sim.stack_vars_upd, LLVM_sim.find_add_neq; [reflexivity|].
+      intros E'. exact (ssname_not_pos _ _ _ (eq_sym E')).
+  Qed.
+
+  Lemma sim_entry_prim_val rho x p e' v :
+    sim_entry (M.set x (Vprim p) rho) e' v -> sim_entry rho (Eprim_val x p e') v.
+  Proof.
+    intros IH. destruct p as [[] pv].
+    2,3: intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hbo; exfalso; inversion Hbo.
+    apply (sim_prepend_bind_entry _ e' x (fun _ => INSTR_Op (prim_val_exp (existT _ primInt pv))) rho (Vprim (existT _ primInt pv)) v).
+    - intros env chunk fresh blks f' H. apply tr_prim_val. exact H.
+    - reflexivity.
+    - constructor.
+    - discriminate.
+    - intros H. inversion H. assumption.
+    - intros H. inversion H. auto.
+    - apply Bound_Eprim_val1.
+    - intros z Hz. apply Bound_Eprim_val2, Hz.
+    - intros z Hz Hne. apply Free_Eprim_val; auto.
+    - intros env fresh sf st stk va Hok Henv.
+      set (z := Uint63.to_Z pv).
+      assert (Hev : exp_eval st sf stk G None (cexp (prim_val_exp (existT _ primInt pv))) (I64 (2 * z + 1))).
+      { unfold prim_val_exp. cbn [prim_val_Z projT1 projT2]. rewrite cexp_val_long, cexp_litZ.
+        apply exp_eval_val_long, exp_eval_litZ. }
+      exists (2 * z + 1). split.
+      + intros st2 _. replace (2 * z + 1) with (Uint63.to_Z pv * 2 + 1) by (subst z; lia). constructor.
+      + cbv zeta. rewrite cinstr_Op. split; [|split].
+        * cbn [Flatten_sem.instr_ok]. split; [apply Flatten_sem.is_flat_pos|].
+          unfold prim_val_exp. cbn [prim_val_Z projT1 projT2]. rewrite cexp_val_long, cexp_litZ.
+          cbn. tauto.
+        * exists (I64 (2 * z + 1)). exact Hev.
+        * apply LLVM_instr_lemmas.instr_op. exact Hev.
+    - exact IH.
+  Qed.
+
+  Lemma sim_entry_proj rho x t n y e' vs v' v :
+    M.get y rho = Some (Vconstr t vs) -> nthN vs n = Some v' ->
+    sim_entry (M.set x v' rho) e' v -> sim_entry rho (Eproj x t n y e') v.
+  Proof.
+    intros Hy Hn IH.
+    apply (sim_prepend_bind_entry _ e' x (fun env => load_field env y n) rho v' v).
+    - intros env chunk fresh blks f' H. apply tr_proj. exact H.
+    - reflexivity.
+    - constructor.
+    - discriminate.
+    - intros H. inversion H. assumption.
+    - intros H. inversion H. auto.
+    - apply Bound_Eproj1.
+    - intros z Hz. apply Bound_Eproj2, Hz.
+    - intros z Hz Hne. apply Free_Eproj2; auto.
+    - intros env fresh sf st stk va Hok Henv.
+      destruct (Henv y (Free_Eproj1 y x t n e')) as (v0 & Hv0 & Hc). rewrite Hy in Hv0. injection Hv0 as <-.
+      destruct (is_fun fs y) eqn:Ef; [destruct Hc as (? & E); discriminate|].
+      destruct Hc as (z & Hz & Hs).
+      rewrite nthN_nth_error in Hn. set (i := N.to_nat n) in *.
+      destruct (LLVM_sim.stable_repr_field cenv prim_of fds G tinfo st t vs z i v' Hs Hn) as (q & zi & Hq & Hr & Hzi).
+      assert (Hz0 : 0 <= z < 2 ^ 64).
+      { pose proof (Hs st (fun a _ _ => eq_refl)) as Hrep.
+        inversion Hrep; subst; [destruct i; discriminate|apply ptr_to_int_range]. }
+      pose proof (ptr_to_int_range q) as Hqr.
+      assert (Hloc : exp_eval st sf stk G (Some (DTYPE_I 64 : dtyp)) (EXP_Ident (ID_Local (env y))) (I64 z))
+        by (apply exp_eval_local; exact Hz).
+      destruct (exp_eval_inttoptr' (Some (DTYPE_Pointer : dtyp)) Hloc) as (q0 & Hq0 & Hp0 & Hev0).
+      rewrite Z.mod_small in Hq0 by exact Hz0.
+      assert (Hrange : 0 <= z + 8 * Z.of_nat i < 2 ^ 64) by lia.
+      destruct (@int_to_ptr_total (z + 8 * Z.of_nat i) (ptr_provenance q0) Hrange) as (q1 & Hq1 & Hi1 & Hp1).
+      assert (Hoff : ptr_off q0 (8 * Z.of_nat i) q1) by (unfold ptr_off; rewrite Hq0; exact Hq1).
+      assert (Hev1 : exp_eval st sf stk G (Some (DTYPE_Pointer : dtyp)) (cexp (gep_field (nvar env y) n)) (Ptr q1)).
+      { rewrite cexp_gep_field, cexp_nvar. eapply exp_eval_gep_at; [lia|exact Hev0|exact Hoff]. }
+      assert (Hr1 : reads_word st q1 zi).
+      { eapply reads_word_wild; [exact Hr|lia|rewrite Hp1; exact Hp0]. }
+      exists zi. split; [exact Hzi|]. cbv zeta. rewrite cinstr_load_field. split; [|split].
+      + cbn [Flatten_sem.instr_ok]. split; [apply Flatten_sem.is_flat_pos|].
+        rewrite cexp_gep_field, cexp_nvar. cbn. repeat split.
+        eapply LLVM_sim.env_ok_not_flat. exact Hok.
+      + exists (Ptr q1). exact Hev1.
+      + eapply LLVM_instr_lemmas.instr_load_word; [exact Hev1|exact Hr1].
+    - exact IH.
+  Qed.
+
+  Lemma sim_entry_constr_nil x t e' rho v :
+    sim_entry (M.set x (Vconstr t []) rho) e' v -> sim_entry rho (Econstr x t [] e') v.
+  Proof.
+    intros IH env fresh blks f' B va c st sf stk fp rs vs X Hbo Hsub Hub Hdis Hok Htr Hbl HI Htl Henv Hrsv.
+    assert (Har : arity_of cenv t = 0%N).
+    { destruct (LLVM_sim.prog_constr cenv fds main Hprog x t [] e' Hsub) as (_ & Har & _). exact Har. }
+    refine (sim_prepend_bind_entry (Econstr x t [] e') e' x
+              (fun _ => INSTR_Op (val_long (lit (N.to_nat (ord_of cenv t))))) rho (Vconstr t []) v
+              _ _ _ _ _ _ _ _ _ _ IH env fresh blks f' B va c st sf stk fp rs vs X
+              Hbo Hsub Hub Hdis Hok Htr Hbl HI Htl Henv Hrsv).
+    - intros env0 chunk fresh0 blks0 f0 H. apply tr_constr_nil. exact H.
+    - reflexivity.
+    - constructor.
+    - discriminate.
+    - intros H. inversion H. assumption.
+    - intros H. inversion H. auto.
+    - apply Bound_Econstr1.
+    - intros z Hz. apply Bound_Econstr2, Hz.
+    - intros z Hz Hne. apply Free_Econstr2; [intros E; apply Hne; symmetry; exact E|exact Hz].
+    - intros env0 fresh0 sf0 st0 stk0 va0 Hok0 Henv0.
+      set (z := 2 * Z.of_nat (N.to_nat (ord_of cenv t)) + 1).
+      assert (Hev : exp_eval st0 sf0 stk0 G None (cexp (val_long (lit (N.to_nat (ord_of cenv t))))) (I64 z)).
+      { rewrite cexp_val_long, cexp_lit. apply exp_eval_val_long, exp_eval_lit64. }
+      exists z. split.
+      + intros st2 _. unfold z. replace (2 * Z.of_nat (N.to_nat (ord_of cenv t)) + 1) with (Z.of_N (ord_of cenv t) * 2 + 1)
+          by (rewrite N_nat_Z; lia).
+        apply Repr_unboxed, Har.
+      + cbv zeta. rewrite cinstr_Op. split; [|split].
+        * change (Flatten_sem.noflat (Raw (Zpos x)) /\ Flatten_sem.noflat_exp (cexp (val_long (lit (N.to_nat (ord_of cenv t)))))).
+          split; [apply Flatten_sem.is_flat_pos|]. rewrite cexp_val_long, cexp_lit. cbn. tauto.
+        * eexists. exact Hev.
+        * apply LLVM_instr_lemmas.instr_op, Hev.
   Qed.
 
 End CasesRead.

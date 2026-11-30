@@ -94,22 +94,48 @@ Section SimExp.
   Variable main : term.exp.
   Hypothesis Hprog : llvm_restricted cenv fds main.
 
-  Theorem sim_exp : forall rho e v n,
-    bstep_e pfs cenv rho e v n -> sim_stmt cenv prim_of fds heap_inv G ctx tinfo main rho e v.
+  Notation sim_stmt := (sim_stmt cenv prim_of fds heap_inv G ctx tinfo main).
+  Notation sim_entry := (sim_entry cenv prim_of fds heap_inv G ctx tinfo main).
+
+  (** Every terminating evaluation is simulated, both from an arbitrary
+      block ([sim_stmt]) and from the entry block of a function body whose
+      allocas are hoisted ([sim_entry]). *)
+  Theorem sim_exp_both : forall rho e v n,
+    bstep_e pfs cenv rho e v n -> sim_stmt rho e v /\ sim_entry rho e v.
   Proof using All.
     induction 1.
-    - (* Econstr *) subst.
-      eapply LLVM_sim_cases_constr.sim_case_constr; eassumption.
-    - (* Eproj *) eapply LLVM_sim_cases_read.sim_case_proj; eassumption.
-    - (* Ecase *) eapply LLVM_sim_cases_read.sim_case_case; eassumption.
-    - (* Eapp *) eapply LLVM_sim_cases_call.sim_case_app; eassumption.
-    - (* Eletapp *) eapply LLVM_sim_cases_call.sim_case_letapp; eassumption.
-    - (* Efun *) eapply LLVM_sim_cases_call.sim_case_fun; eassumption.
-    - (* Eprim_val *) subst.
-      eapply LLVM_sim_cases_read.sim_case_prim_val; eassumption.
+    - (* Econstr *) subst. destruct IHbstep_e as [IHs IHe]. split.
+      + eapply LLVM_sim_cases_constr.sim_case_constr; eassumption.
+      + eapply LLVM_sim_cases_call.sim_entry_constr; eassumption.
+    - (* Eproj *) destruct IHbstep_e as [IHs IHe]. split.
+      + eapply LLVM_sim_cases_read.sim_case_proj; eassumption.
+      + eapply LLVM_sim_cases_read.sim_entry_proj; eassumption.
+    - (* Ecase *) destruct IHbstep_e as [IHs _].
+      assert (H' : sim_stmt rho (Ecase y cl) v) by (eapply LLVM_sim_cases_read.sim_case_case; eassumption).
+      split; [exact H'|]. eapply LLVM_sim_cases_read.sim_entry_case; eassumption.
+    - (* Eapp *) destruct IHbstep_e as [_ IHe].
+      assert (H' : sim_stmt rho (Eapp f t ys) v) by (eapply LLVM_sim_cases_call.sim_case_app; eassumption).
+      split; [exact H'|]. eapply LLVM_sim_cases_read.sim_entry_app; eassumption.
+    - (* Eletapp *) destruct IHbstep_e1 as [_ IHb]. destruct IHbstep_e2 as [IHks IHke]. split.
+      + eapply LLVM_sim_cases_call.sim_case_letapp; eassumption.
+      + eapply LLVM_sim_cases_call.sim_entry_letapp; eassumption.
+    - (* Efun: vacuous, [body_ok] excludes it *)
+      split; intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hok; inversion Hok.
+    - (* Eprim_val *) subst. destruct IHbstep_e as [IHs IHe]. split.
+      + eapply LLVM_sim_cases_read.sim_case_prim_val; eassumption.
+      + eapply LLVM_sim_cases_read.sim_entry_prim_val; eassumption.
     - (* Eprim: vacuous, [body_ok] excludes it *)
-      intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hok. inversion Hok.
-    - (* Ehalt *) eapply LLVM_sim_cases_read.sim_case_halt; eassumption.
+      split; intros ? ? ? ? ? ? ? ? ? ? ? ? ? ? Hok; inversion Hok.
+    - (* Ehalt *)
+      assert (H' : sim_stmt rho (Ehalt x) v) by (eapply LLVM_sim_cases_read.sim_case_halt; eassumption).
+      split; [exact H'|]. eapply LLVM_sim_cases_read.sim_entry_halt; eassumption.
+  Qed.
+
+  Theorem sim_exp : forall rho e v n,
+    bstep_e pfs cenv rho e v n -> LLVM_toplevel_link.entry_result cenv prim_of fds heap_inv G ctx tinfo main rho e v.
+  Proof using All.
+    intros rho e v n H va B st sf stk fp rs vs bl fN Hbo Hsub Hub Hdis Htr Hbin HI Htl Henv.
+    eapply LLVM_sim_cases_call.entry_sim; eauto. apply (proj2 (sim_exp_both rho e v n H)).
   Qed.
 
 End SimExp.

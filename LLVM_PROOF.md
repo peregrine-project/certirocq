@@ -34,10 +34,15 @@ and no section hypothesis remains in the theorem.
 
 ## The statement
 
-- **Program.** The code the pipeline emits, `flatten_prog (compile_prog …)`, is
-  linked with a runtime prelude, converted (`convert_types`), and run with
-  Vellvm's `interp_mcfg`. The memory model is Vellvm's concrete model with
-  64-bit finite pointers (`ParamsV IP64Bit`).
+- **Program.** The code the pipeline emits, `hoist_prog (flatten_prog
+  (compile_prog …))` (`emitted`), is linked with a runtime prelude, converted
+  (`convert_types`), and run with Vellvm's `interp_mcfg`. The memory model is
+  Vellvm's concrete model with 64-bit finite pointers (`ParamsV IP64Bit`).
+  `toplevel.LambdaANF_to_LLVM_Wrapper_emitted` shows that the pipeline emits
+  exactly this program for every program it accepts; for a program that
+  passes the fragment check `llvm_fragmentb`, `llvm_fragmentb_sound` gives
+  `llvm_restricted`. The theorem says nothing about programs outside the
+  check (for example with a primitive call).
 - **Conclusion.** Either the run ends in out-of-memory, or it returns
   (`eutt Ret`) a word that represents the source value in the final memory.
   The representation follows the C runtime's ABI from `values.h`; a boxed
@@ -212,6 +217,20 @@ vacuous when its hypotheses cannot hold. The hypotheses that matter:
   pairing, and `flat_id` uses `-(4n+2)`. Before, they could collide in very
   large functions.
 
+- `Hoist.v`, `toplevel.v`: the pipeline puts the constant-size allocas of
+  each function's entry block in front of the block's other instructions
+  (`hoist_prog`, after `flatten_prog`). The emitter allocates a safepoint's
+  root array and frame struct at the safepoint, so an entry block that calls
+  a function (or a primitive, the form of remapped constants) before a later
+  safepoint has allocas after that call. When LLVM inlines the call and the
+  inlined body branches, the allocas move to a later block, become dynamic
+  allocas and keep LLVM from eliminating tail calls (a self-tail-recursive
+  function then uses one machine frame per iteration). `Hoist.v` proves that
+  the pass permutes the code of entry blocks only and establishes
+  `entry_allocas_first`; `toplevel.v` checks both on an example
+  (`hoist_example_before`, `hoist_example_after`). The correctness theorem
+  is stated for the hoisted program; see "Hoisted allocas" below.
+
 ## Files (`theories/CodegenLLVM/`)
 
 | File | Content |
@@ -231,9 +250,11 @@ vacuous when its hypotheses cannot hold. The hypotheses that matter:
 | `LLVM_sim_cases_read.v` | The `Ehalt`, `Eproj`, `Eprim_val` and `Ecase` cases (`sim_case_halt/proj/prim_val/case`); `env_restrict` and the restriction lemmas used to pass `env_ok` to a continuation with fewer live variables |
 | `LLVM_sim_cases_constr.v` | The `Econstr` case (`sim_case_constr`: nullary, chunk member, chunk head with limit check, allocation fast path and the spill/`garbage_collect`/reload path) |
 | `LLVM_sim_cases_call.v` | The `Efun` (vacuous under `body_ok`), `Eapp` and `Eletapp` cases, proved for the variant `sim_stmt_fr` with the weaker environment premise `env_ok2` (`env_ok` is not preserved by safepoints) and bridged to `sim_stmt` by `sim_stmt_fr_of_sim_stmt` |
-| `LLVM_sim_exp.v` | `sim_exp` by induction on `bstep_e` (`Eprim` is vacuous by `body_ok`), `sim_exp_proof`, and the theorem `LambdaANF_to_LLVM_correct` |
+| `LLVM_sim_exp.v` | `sim_exp_both` (`sim_stmt` and `sim_entry`) by induction on `bstep_e` (`Eprim` is vacuous by `body_ok`), `sim_exp`, `sim_exp_proof`, and the theorem `LambdaANF_to_LLVM_correct` |
 | `LLVM_nonvacuity.v` | The witness runtime and `nv_runtime_correct`, the returning collector `nv_gc_check` and `nv_runtime_correct_check`, the example program (`ex_hypotheses`, `ex_correct`), and the vacuous OOM instance (`oom_runtime_correct`, `oom_runtime_vacuous`) |
 | `LLVM_nonvacuity_run.v` | Symbolic run of the compiled example program (`ex_whole_runs`, `ex_returns`, `ex_not_oom`) |
+| `Hoist_flat.v` | Hoisting commutes with flattening (`flatten_hoist_prog`, `flat_def_hoist`) and with the type conversion (`cblock_hoist`) |
+| `Hoist_emit.v` | The static allocas of the emitter's entry blocks: root arrays and frame structs named `ssname k 1`, `ssname k 2` with `fresh <= k`, pairwise distinct (`tr_allocas_ok`) |
 
 PR #155's earlier proof files (`MemoryLaws.v`,
 `LambdaANF_to_LLVM_correct_v3.v`, `Construct_lemmas.v`, `Flatten_correct.v`,
@@ -295,6 +316,35 @@ allocation ids the collector clause of `runtime_correct` preserves.
   (see the findings above).
 - The plugins, extraction and benchmarks have not been built on this
   branch.
+
+## Hoisted allocas
+
+The definitions of the module are `conv_def (hoist_def (flat_def (mk_fun …)))`
+(`LLVM_sim.fun_def`, `LLVM_toplevel_link.cdefs`). The entry block of a
+function runs its static allocas first; the rest of the block is the
+emitter's code without them. The safepoints of the straight-line code at
+the head of the body (an `Eletapp` with live variables, a chunk-head
+`Econstr`) then use root arrays and frames that were allocated at the start
+of the activation instead of fresh ones.
+
+- `LLVM_sim.sim_entry` is `sim_stmt` for the entry block of a body without
+  its allocas (`hd_rest`), in a state where the registers of the allocas
+  (`hd_allocas`) hold reserved blocks (`rsv_inv`: allocated, outside the
+  heap, the caller's root slots and the frames of the shadow stack, pairwise
+  disjoint, in allocation order); its result (`sim_result_x`) exempts the
+  reserved bytes from the frame condition (`keeps_stack_x`).
+- `LLVM_sim_cases_call.entry_sim`: running the allocas (`run_allocas`)
+  establishes `rsv_inv` with fresh blocks, and `sim_entry` then gives
+  `sim_result` for the hoisted entry block (`keeps_stack_rsv`); `callee_run`
+  and `LLVM_toplevel_link.main_activation` use it for every activation.
+- The safepoints with reserved slots: `la_pre_run_rsv` (spill and link,
+  with `INV_link_rsv` in place of `INV_link`), `la_frame_spec_rsv`
+  (`Eletapp`), `gc_path_rsv` and `sim_entry_constr_head` (chunk head); the
+  other constructs at the head of a body (`sim_entry_proj`,
+  `sim_entry_prim_val`, `sim_entry_constr_nil`, `sim_entry_letapp` without
+  live variables) pass the reservation on, and `Ecase`, `Eapp`, `Ehalt`,
+  whose entry block has no alloca, follow from `sim_stmt`
+  (`sim_entry_lift`).
 
 ## Building
 

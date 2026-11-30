@@ -28,7 +28,7 @@ From CertiRocq.Common Require Import AstCommon.
 From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten
      LambdaANF_to_LLVM_statement LLVM_interp_lemmas LLVM_call_lemmas LLVM_convert
      LLVM_exp_lemmas LLVM_mem_lemmas LLVM_emit_syntax.
-From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_instr_lemmas.
+From CertiRocq.CodegenLLVM Require Flatten_sem LLVM_instr_lemmas Hoist.
 From Vellvm Require Syntax.ScopeTheory.
 
 From Vellvm Require Import
@@ -1447,7 +1447,7 @@ Section Simulation.
   (** ** The call knot *)
 
   Definition fun_def (f : var) (xs : list var) (e : term.exp) : definition dtyp (CFG.cfg dtyp) :=
-    conv_def (flat_def (mk_fun go ga prim_of fs (Anon (Zpos f)) xs e)).
+    conv_def (Hoist.hoist_def (flat_def (mk_fun go ga prim_of fs (Anon (Zpos f)) xs e))).
 
   (** Calling the address of a top-level function runs its body; calling the
       address of [garbage_collect] runs the collector.
@@ -1566,5 +1566,110 @@ Section Simulation.
       sim_result st stk fp rs vs v
         (interp_mcfg (interp_mrec ctx (tail_of va B (flatB (cblock (hd_blk blks)) c)))
                      (st, ((sf, stk), G))).
+
+  (* ------------------------------------------------------------------ *)
+  (** ** Entry blocks with their allocas hoisted
+
+      The pipeline moves the static allocas of each function's entry block
+      to the front of the block ([Hoist.hoist_prog]), so they run once, at
+      the start of the activation.  [sim_entry] is [sim_stmt] for the entry
+      block of a function body without its allocas, in a state where the
+      allocas have run: their registers hold reserved blocks of stack memory
+      (the bytes [X]).  The code may write the reserved bytes, so the frame
+      condition exempts them ([keeps_stack_x]). *)
+
+  Definition other_instr (i : instr_id * instr dtyp * list (metadata dtyp)) : bool :=
+    negb (Hoist.is_static_alloca i).
+
+  Definition alloca_size (i : instr_id * instr dtyp * list (metadata dtyp)) : Z :=
+    match i with (_, INSTR_Alloca t _, _) => Z.of_N (sizeof_dtyp t) | _ => 0 end.
+
+  Definition alloca_reg (i : instr_id * instr dtyp * list (metadata dtyp)) : raw_id :=
+    match fst (fst i) with IId r => r | IVoid n => Anon n end.
+
+  (** The block reserved for the alloca [i], read from its register in [sf]. *)
+  Definition rsv_block (sf : stack_frame) (i : instr_id * instr dtyp * list (metadata dtyp)) (p : ptr) : Prop :=
+    RM.find (alloca_reg i) (stack_vars sf) = Some (Ptr p).
+
+  Definition rsv_entry (st : state) (sf : stack_frame) (X : Z -> Prop)
+             (i : instr_id * instr dtyp * list (metadata dtyp)) : Prop :=
+    exists p, rsv_block sf i p /\
+      0 < ptr_to_int p /\ ptr_to_int p + alloca_size i <= 2^64 /\
+      (forall a, ptr_to_int p <= a < ptr_to_int p + alloca_size i -> X a /\
+         exists aid, aid_at st a = Some aid /\ access_allowed (ptr_provenance p) aid = true).
+
+  Definition rsv_disj (sf : stack_frame) (i j : instr_id * instr dtyp * list (metadata dtyp)) : Prop :=
+    forall p q, rsv_block sf i p -> rsv_block sf j q -> forall a,
+      ptr_to_int p <= a < ptr_to_int p + alloca_size i -> ~ (ptr_to_int q <= a < ptr_to_int q + alloca_size j).
+
+  (** The reserved bytes are allocated stack memory, outside the caller's
+      root slots and the frames of the shadow stack. *)
+  (** A non-empty block reserved earlier lies below the later ones. *)
+  Definition rsv_before (sf : stack_frame) (i j : instr_id * instr dtyp * list (metadata dtyp)) : Prop :=
+    forall p q, rsv_block sf i p -> rsv_block sf j q -> 0 < alloca_size i ->
+      ptr_to_int p + alloca_size i <= ptr_to_int q.
+
+  Definition rsv_inv (st : state) (fp : ptr) (rs : list ptr) (sf : stack_frame) (X : Z -> Prop)
+             (A : code dtyp) : Prop :=
+    Forall (rsv_entry st sf X) A /\ ForallOrdPairs (rsv_disj sf) A /\ ForallOrdPairs (rsv_before sf) A /\
+    (forall a, X a -> alloc_nonheap st a /\ ~ slot_bytes rs a) /\
+    (forall frs, chain st fp frs -> forall f, In f frs -> forall a, frame_bytes f a -> ~ X a).
+
+  Definition keeps_stack_x (st st' : state) (rs : list ptr) (X : Z -> Prop) : Prop :=
+    (forall a, alloc_nonheap st a -> IntMaps.lookup a (mem_of st') <> None) /\
+    (forall a, alloc_nonheap st a -> ~ in_heap st' a) /\
+    (forall a, alloc_nonheap st a -> ~ slot_bytes rs a -> ~ X a ->
+               IntMaps.lookup a (mem_of st') = IntMaps.lookup a (mem_of st)) /\
+    (forall a, alloc_nonheap st a -> aid_at st' a = aid_at st a).
+
+  Lemma keeps_stack_keeps_x st st' rs X : keeps_stack st st' rs -> keeps_stack_x st st' rs X.
+  Proof.
+    intros (K1 & K2 & K3 & K4). split; [exact K1|split; [exact K2|split; [|exact K4]]].
+    intros a Ha Hs _. apply K3; assumption.
+  Qed.
+
+  Definition sim_result_x (st : state) (stk : stack) (fp : ptr) (rs : list ptr)
+             (vs : list term.val) (v : term.val) (X : Z -> Prop)
+             (t : MCFGbot (Res ((block_id * block_id) + dvalue))) : Prop :=
+    ends_in_oom t \/
+    exists st' sf' z,
+      returns t ((st', ((sf', stk), G)), inr (I64 z)) /\
+      stable_repr st' v z /\
+      INV st' fp rs vs /\
+      (exists ks, frames_of st' = push_top ks (frames_of st) /\
+                  Forall (fun k => ~ alloc_nonheap st (ptr_to_int k)) ks) /\
+      keeps_stack_x st st' rs X.
+
+  Lemma sim_result_x_of st stk fp rs vs v X t :
+    sim_result st stk fp rs vs v t -> sim_result_x st stk fp rs vs v X t.
+  Proof.
+    intros [H|(st' & sf' & z & H1 & H2 & H3 & H4 & H5)]; [left; exact H|right].
+    exists st', sf', z. repeat (split; [assumption|]). apply keeps_stack_keeps_x, H5.
+  Qed.
+
+  (** The static allocas of the entry block, and its other instructions. *)
+  Definition hd_allocas (blks : list (LLVMAst.block typ)) : code dtyp :=
+    filter Hoist.is_static_alloca (blk_code (cblock (hd_blk blks))).
+  Definition hd_rest (blks : list (LLVMAst.block typ)) : code dtyp :=
+    filter other_instr (blk_code (cblock (hd_blk blks))).
+
+  Definition sim_entry (rho : eval.env) (e : term.exp) (v : term.val) : Prop :=
+    forall env fresh blks f' (B : list (LLVMAst.block dtyp)) va c st sf stk fp rs vs X,
+      body_ok cenv e ->
+      subterm_or_eq e (Efun fds main) ->
+      unique_bindings e ->
+      Ensembles.Disjoint _ (bound_var e) (occurs_free e) ->
+      env_ok (occurs_free e) env fresh ->
+      tr env 0%N e fresh = (blks, f') ->
+      blocks_in B blks ->
+      INV st fp rs vs ->
+      tinfo_local sf ->
+      env_rel (occurs_free e) rho env sf st ->
+      rsv_inv st fp rs sf X (hd_allocas blks) ->
+      sim_result_x st stk fp rs vs v X
+        (Flatten_sem.run ctx
+           (Flatten_sem.flat_tail va (hd_rest blks) (blk_term (cblock (hd_blk blks))) c
+              (continue va B (blk_id (hd_blk blks))))
+           (st, ((sf, stk), G))).
 
 End Simulation.

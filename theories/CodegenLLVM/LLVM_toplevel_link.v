@@ -25,7 +25,7 @@ From CertiRocq.Common Require Import AstCommon.
 From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten
      LambdaANF_to_LLVM_statement LLVM_interp_lemmas LLVM_call_lemmas LLVM_convert
      LLVM_exp_lemmas LLVM_mem_lemmas LLVM_emit_syntax LLVM_instr_lemmas LLVM_sim.
-From CertiRocq.CodegenLLVM Require Flatten_sem.
+From CertiRocq.CodegenLLVM Require Flatten_sem Hoist Hoist_flat.
 
 From Vellvm Require Import
   Utils Syntax Params
@@ -357,8 +357,11 @@ Lemma cdecl_name (d : declaration typ) : dc_name (cdecl d) = dc_name d.
 Proof. destruct d; reflexivity. Qed.
 
 Lemma conv_flat_name (d : Ldef) :
-  dc_name (df_prototype (conv_def (flat_def d))) = dc_name (df_prototype d).
-Proof. cbn [conv_def df_prototype]. rewrite cdecl_name, flat_def_proto. reflexivity. Qed.
+  dc_name (df_prototype (conv_def (Hoist.hoist_def (flat_def d)))) = dc_name (df_prototype d).
+Proof.
+  cbn [conv_def df_prototype]. rewrite cdecl_name. unfold Hoist.hoist_def.
+  destruct (df_instrs (flat_def d)). cbn [df_prototype]. rewrite flat_def_proto. reflexivity.
+Qed.
 
 Lemma funs_to_defs_names' go ga po fs fds :
   map (fun d => dc_name (df_prototype d)) (funs_to_defs go ga po fs fds) =
@@ -432,8 +435,9 @@ Section Program.
 
   Definition main_ldef : Ldef := mk_fun go ga prim_of fs (Name "certirocq_main") [] main.
   Definition pdefs : list Ldef := (funs_to_defs go ga prim_of fs fds ++ [main_ldef])%list.
-  Definition cdefs : list (definition dtyp (cfg dtyp)) := map (fun d => conv_def (flat_def d)) pdefs.
-  Definition main_cdef := conv_def (flat_def main_ldef).
+  Definition cdefs : list (definition dtyp (cfg dtyp)) :=
+    map (fun d => conv_def (Hoist.hoist_def (flat_def d))) pdefs.
+  Definition main_cdef := conv_def (Hoist.hoist_def (flat_def main_ldef)).
 
   Definition the_mcfg : CFG.mcfg dtyp :=
     {| m_name := None; m_target := None; m_datalayout := None;
@@ -744,6 +748,22 @@ Proof.
   apply unique_fun_ids. assumption.
 Qed.
 
+(** The simulation of a function body whose entry block has its allocas
+    hoisted ([LLVM_sim_cases_call.entry_sim]): the form in which the
+    simulation is used for a call and for the activation of [main]. *)
+Definition entry_result (cenv : ctor_env) (prim_of : positive -> option (string * bool)) (fds : fundefs)
+           (heap_inv : state -> ptr -> Prop) (G : global_env) (ctx : CallE ~> itree (CallE +' MCFGEtop))
+           (tinfo : ptr) (main : term.exp) (rho : eval.env) (e : term.exp) (v : term.val) : Prop :=
+  forall va B st sf stk fp rs vs bl fN,
+    body_ok cenv e -> subterm_or_eq e (Efun fds main) -> unique_bindings e ->
+    Ensembles.Disjoint _ (bound_var e) (occurs_free e) ->
+    translate_cfg (ord_of cenv) (arity_of cenv) prim_of (fun_ids fds) base_env 0%N e 1%positive = (bl, fN) ->
+    blocks_in B bl ->
+    INV cenv fds heap_inv G tinfo st fp rs vs -> tinfo_local tinfo sf ->
+    env_rel cenv fds G tinfo (occurs_free e) rho base_env sf st ->
+    sim_result cenv fds heap_inv G tinfo st stk fp rs vs v
+      (interp_mcfg (interp_mrec ctx (tail_of va B (Hoist.hoist_block (flatB (cblock (hd_blk bl)) 1)))) (st, ((sf, stk), G))).
+
 Section Main_activation.
   Variable cenv : ctor_env.
   Variable prim_of : positive -> option (string * bool).
@@ -772,7 +792,7 @@ Section Main_activation.
   Definition rho_main : eval.env := def_funs fds fds (M.empty _) (M.empty _).
 
   Variable v : term.val.
-  Hypothesis Hsim : sim_stmt cenv prim_of fds heap_inv G ctx tinfo main rho_main main v.
+  Hypothesis Hsim : entry_result cenv prim_of fds heap_inv G ctx tinfo main rho_main main v.
 
   Theorem main_activation st1 sf0 stk0 :
     INV0 heap_inv tinfo fp st1 ->
@@ -791,23 +811,33 @@ Section Main_activation.
     destruct (translate_cfg_labels go ga prim_of fs base_env 0%N _ _ _ _ Etr) as [_ Hlbl].
     destruct (mk_fun_spec go ga prim_of fs (Name "certirocq_main") [] main _ _ Etr)
       as (b' & rest' & E & Hdi & _ & Hargs). injection E as <- <-.
-    (* the shape of the converted, flattened definition *)
-    set (b0 := flatB (cblock b) 1).
+    (* the shape of the converted, flattened definition, its allocas hoisted *)
+    set (b0 := Hoist.hoist_block (flatB (cblock b) 1)).
     set (B := b0 :: fst (Flatten_sem.flat_blocksP (map cblock rest)
                           (snd (Flatten_sem.flat_blockP (cblock b) 1)))).
     assert (Hdef : df_instrs (main_cdef cenv prim_of fds main) =
                    {| init := blk_id b; blks := B; args := [Name "tinfo"] |} /\
                    df_args (main_cdef cenv prim_of fds main) = [Name "tinfo"]).
-    { unfold main_cdef. pose proof (Flatten_sem.conv_def_flat_def (main_ldef cenv prim_of fds main)) as Hc.
-      cbv zeta in Hc. rewrite Hc. unfold main_ldef. fold go ga fs. rewrite Hdi, Hargs. split; reflexivity. }
+    { unfold main_cdef. rewrite <- Hoist_flat.flat_def_hoist.
+      pose proof (Flatten_sem.conv_def_flat_def (Hoist.hoist_def (main_ldef cenv prim_of fds main))) as Hc.
+      assert (Hhd : df_instrs (Hoist.hoist_def (main_ldef cenv prim_of fds main)) = (Hoist.hoist_block b, rest))
+        by (unfold Hoist.hoist_def, main_ldef; fold go ga fs; rewrite Hdi; reflexivity).
+      assert (Hha : df_args (Hoist.hoist_def (main_ldef cenv prim_of fds main)) = [Name "tinfo"]).
+      { unfold Hoist.hoist_def, main_ldef. fold go ga fs. rewrite Hdi. cbn [df_args]. exact Hargs. }
+      cbv zeta in Hc. rewrite Hhd, Hha in Hc. cbn [fst snd] in Hc.
+      rewrite Hoist_flat.cblock_hoist, Hoist_flat.flat_blockP_hoist in Hc. cbn [fst snd] in Hc.
+      rewrite Hc. cbn. split; [|reflexivity].
+      f_equal; try (change (blk_id (Hoist.hoist_block ?x)) with (blk_id x); rewrite ?Flatten_sem.flat_blockP_id; apply cblock_id). }
     destruct Hdef as [Hdi' Hargs'].
     assert (Hinit : init (df_instrs (main_cdef cenv prim_of fds main)) = blk_id b0).
-    { rewrite Hdi'. cbn. unfold b0. rewrite flatB_id, cblock_id. reflexivity. }
+    { rewrite Hdi'. cbn. unfold b0. change (blk_id (Hoist.hoist_block ?x)) with (blk_id x).
+      rewrite flatB_id, cblock_id. reflexivity. }
     assert (Hfind : RM.find (blk_id b0) (ocfg_map (blks (df_instrs (main_cdef cenv prim_of fds main))))
                     = Some b0).
     { rewrite Hdi'. apply find_ocfg_map_cons. }
     assert (Hphis : blk_phis b0 = []).
-    { unfold b0. rewrite flatB_phis. apply cblock_phis_nil, Hphb. }
+    { unfold b0. change (blk_phis (Hoist.hoist_block ?x)) with (blk_phis x).
+      rewrite flatB_phis. apply cblock_phis_nil, Hphb. }
     assert (Hlen : length [Ptr tinfo] = length (df_args (main_cdef cenv prim_of fds main)))
       by (rewrite Hargs'; reflexivity).
     destruct (push_call_frame_cases ctx _ _ st1 sf0 stk0 G Hlen) as [Ho|(st' & p & Hpush & Hpp)].
@@ -815,28 +845,26 @@ Section Main_activation.
     rewrite Hargs' in Hpush.
     assert (H0' : INV0 heap_inv tinfo fp st') by (eapply INV0_grow; eauto; apply push_post_grow, Hpp).
     set (sf := new_frame (combine [Name "tinfo"] [Ptr tinfo])) in Hpush.
-    assert (Hsr := Hsim base_env 0%N 1%positive (b :: rest) f' B (Some p) 1%positive st' sf
-                        (sf0 :: stk0) fp [] []).
+    assert (Hsr := Hsim (Some p) B st' sf (sf0 :: stk0) fp [] [] (b :: rest) f').
     destruct Hsr as [Ho|(st2 & sf2 & z & Hret & Hstab & HINV & (ks & Hfr & _) & _)].
     - exact Hbo.
     - apply Relation_Operators.rt_step, dsubterm_fds2.
     - exact Hub.
     - eapply main_disjoint; eauto.
-    - intros y. split; intros _; [left|]; reflexivity.
     - exact Etr.
     - (* blocks_in *)
       intros bb Hbb. cbn [tl] in Hbb.
       destruct (flat_blocksP_in rest (snd (Flatten_sem.flat_blockP (cblock b) 1)) bb Hbb) as (c' & Hc').
       exists c'. rewrite <- (cblock_id bb), <- (flatB_id (cblock bb) c').
       apply find_ocfg_map; [|right; exact Hc'].
-      unfold B. cbn [map]. unfold b0. rewrite flatB_id, Flatten_sem.flat_blocksP_ids, map_map.
+      unfold B. cbn [map]. unfold b0. change (blk_id (Hoist.hoist_block ?x)) with (blk_id x).
+      rewrite flatB_id, Flatten_sem.flat_blocksP_ids, map_map.
       rewrite (map_ext _ blk_id cblock_id). rewrite cblock_id. exact Hlbl.
     - apply INV0_INV; auto.
     - unfold tinfo_local, sf, new_frame. cbn. first [reflexivity|apply rfind_add_eq].
     - intros x Hx. pose proof (main_free _ _ _ _ Hprog Hx) as Hn.
       exists (Vfun (M.empty _) fds x). split; [apply def_funs_eq, Hn|].
       rewrite is_fun_true by (apply name_in_fun_ids, Hn). exists (M.empty _). reflexivity.
-    - apply (INV0_room heap_inv tinfo fp), H0'.
     - (* out of memory in the body *)
       left. eapply oom_denote_function_body; [exact Hinit|exact Hfind|exact Hphis| |].
       + exact Hpush.
@@ -1010,7 +1038,7 @@ Definition sim_exp_statement : Prop :=
   llvm_restricted cenv fds main ->
   forall rho e v n,
     bstep_e pfs cenv rho e v n ->
-    sim_stmt cenv prim_of fds heap_inv G ctx tinfo main rho e v.
+    entry_result cenv prim_of fds heap_inv G ctx tinfo main rho e v.
 
 (* ------------------------------------------------------------------ *)
 (** ** The whole program *)
@@ -1075,7 +1103,7 @@ Section Whole.
     destruct (G_ok_main _ _ _ _ _ HGok) as (pm & Hpm).
     set (ctx := ctx_of (fun_table cenv prim_of fds main gc_den G)).
     (* the main simulation lemma, instantiated for the real knot *)
-    assert (Hsim : sim_stmt cenv prim_of fds heap_inv G ctx tinfo main (rho_main fds) main v).
+    assert (Hsim : entry_result cenv prim_of fds heap_inv G ctx tinfo main (rho_main fds) main v).
     { eapply (SIM cenv pfs prim_of fds heap_inv gc G ctx tinfo); [| | | | | | | exact Hprog | exact Hev'].
       - exact Hmut.
       - intros st ls fp' rs vs nalloc. apply (Hgcc G tinfo st ls fp' rs vs nalloc).

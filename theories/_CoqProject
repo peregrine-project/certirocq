@@ -108,6 +108,7 @@ CodegenWasm/toplevel_theorem.v
 
 # CodegenLLVM — runnable VIR backend
 CodegenLLVM/Flatten.v
+CodegenLLVM/Hoist.v
 CodegenLLVM/LambdaANF_to_LLVM.v
 CodegenLLVM/Serialize.v
 CodegenLLVM/LLVM_fragment.v
@@ -122,9 +123,11 @@ CodegenLLVM/LLVM_convert.v
 CodegenLLVM/LLVM_exp_lemmas.v
 CodegenLLVM/LLVM_mem_lemmas.v
 CodegenLLVM/LLVM_emit_syntax.v
+CodegenLLVM/Hoist_emit.v
 CodegenLLVM/LLVM_emit_facts.v
 CodegenLLVM/LLVM_instr_lemmas.v
 CodegenLLVM/Flatten_sem.v
+CodegenLLVM/Hoist_flat.v
 CodegenLLVM/LLVM_sim.v
 CodegenLLVM/LLVM_toplevel_link.v
 CodegenLLVM/LLVM_sim_cases_read.v
