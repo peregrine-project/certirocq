@@ -75,6 +75,10 @@ Proof.
     econstructor; [exact G1|exact G2| |exact IH]. congruence.
 Qed.
 
+(* [induction ... using] counts the parameters of the scheme: keep the
+   instance argument explicit. *)
+Local Arguments bstep_fuel_ind' : clear implicits.
+
 Section Transfer.
   Context {fuel1 : Type} {Hf1 : @fuel_resource fuel1} {trace1 : Type} {Ht1 : @trace_resource trace1}.
   Context {fuel2 : Type} {Hf2 : @fuel_resource fuel2} {trace2 : Type} {Ht2 : @trace_resource trace2}.
@@ -84,13 +88,13 @@ Section Transfer.
   (** A terminating run in one fuel/trace instance, under [cenv], is a
       terminating run in any other instance, under any extension [cenv']. *)
   Lemma bstep_fuel_transfer rho e c v t :
-    @bstep_fuel cenv fuel1 Hf1 trace1 Ht1 rho e c (Res v) t ->
-    exists c' t', @bstep_fuel cenv' fuel2 Hf2 trace2 Ht2 rho e c' (Res v) t'.
+    @bstep_fuel _ cenv fuel1 Hf1 trace1 Ht1 rho e c (Res v) t ->
+    exists c' t', @bstep_fuel _ cenv' fuel2 Hf2 trace2 Ht2 rho e c' (Res v) t'.
   Proof.
     intros H. remember (Res v) as r eqn:Er. revert v Er.
     induction H using bstep_fuel_ind' with
       (P := fun rho e c r t => forall v, r = Res v ->
-              exists c' t', @bstep cenv' fuel2 Hf2 trace2 Ht2 rho e c' (Res v) t');
+              exists c' t', @bstep _ cenv' fuel2 Hf2 trace2 Ht2 rho e c' (Res v) t');
       intros; subst; try discriminate;
       repeat match goal with H : Res _ = Res _ |- _ => inversion H; subst; clear H end;
       repeat match goal with
@@ -120,7 +124,7 @@ Section ToBstepE.
              end;
       repeat match goal with
              | H : find_tag_nth ?cl ?t ?e ?n |- _ =>
-                 assert (findtag cl t = Some e) by (apply find_tag_nth_findtag; eauto); clear H
+                 assert (findtag cl t = Some e) by (apply shrink_cps_correct.find_tag_nth_findtag; eauto); clear H
              end;
       eexists;
       first [ eassumption | solve [eapply BStep_constr; eauto] | solve [eapply BStep_proj; eauto]
@@ -470,11 +474,11 @@ Section RefinesRun.
   Context {fuel2 : Type} {Hf2 : @fuel_resource fuel2} {trace2 : Type} {Ht2 : @trace_resource trace2}.
 
   Lemma refines_run cenv0 cenv1 vref e e' v1 c t :
-    @rel_comp.refines fuel2 trace2 Hf2 Ht2 cenv1 vref e e' ->
+    @rel_comp.refines fuel2 trace2 Hf2 Ht2 cenv1 _ vref e e' ->
     cenv_extends cenv0 cenv1 ->
-    @bstep_fuel cenv0 fuel1 Hf1 trace1 Ht1 (M.empty _) e c (Res v1) t ->
+    @bstep_fuel _ cenv0 fuel1 Hf1 trace1 Ht1 (M.empty _) e c (Res v1) t ->
     exists v2 c2 t2,
-      @bstep_fuel cenv1 fuel2 Hf2 trace2 Ht2 (M.empty _) e' c2 (Res v2) t2 /\ vref v1 v2.
+      @bstep_fuel _ cenv1 fuel2 Hf2 trace2 Ht2 (M.empty _) e' c2 (Res v2) t2 /\ vref v1 v2.
   Proof.
     intros [Hterm _] Hext H.
     destruct (@bstep_fuel_transfer fuel1 Hf1 trace1 Ht1 fuel2 Hf2 trace2 Ht2 cenv0 cenv1 Hext _ _ _ _ _ H)
