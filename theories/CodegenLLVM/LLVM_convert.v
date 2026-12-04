@@ -7,7 +7,7 @@
     definition per emitted function, each converted pointwise ([conv_def]). *)
 From Stdlib Require Import ZArith NArith List String.
 From CertiRocq.LambdaANF Require Import term.
-From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten LambdaANF_to_LLVM_statement.
+From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten LambdaANF_to_LLVM_statement Hoist.
 From Vellvm Require Import Syntax Semantics.TopLevel.
 Import ListNotations.
 
@@ -229,14 +229,22 @@ Proof.
   intros. rewrite compile_prog_defs, flatten_prog_defs, convert_link_defs, map_map. reflexivity.
 Qed.
 
+Lemma hoist_prog_defs : forall ds : list Ldef,
+  hoist_prog (map (@TLE_Definition _ _) ds) = map (@TLE_Definition _ _) (map hoist_def ds).
+Proof. intros. unfold hoist_prog. rewrite !map_map. reflexivity. Qed.
+
+(** The same for the emitted program, whose entry-block allocas are hoisted. *)
 Corollary convert_emitted : forall cenv prim_of e,
   convert_types (CFG.mcfg_of_tle (link runtime_prelude (emitted cenv prim_of e)))
   = {| m_name := None; m_target := None; m_datalayout := None;
        m_type_defs := []; m_globals := [];
        m_declarations := [cdecl gc_decl];
-       m_definitions := map (fun d => conv_def (flat_def d))
+       m_definitions := map (fun d => conv_def (hoist_def (flat_def d)))
                             (prog_defs (ord_of cenv) (arity_of cenv) prim_of e) |}.
-Proof. intros. apply convert_emitted_prog. Qed.
+Proof.
+  intros. unfold emitted. rewrite compile_prog_defs, flatten_prog_defs, hoist_prog_defs, convert_link_defs, !map_map.
+  reflexivity.
+Qed.
 
 Lemma cdecl_gc_decl :
   cdecl gc_decl = mk_declaration (Name "garbage_collect") (DTYPE_Pointer : dtyp) ([], [[]]) [] [].

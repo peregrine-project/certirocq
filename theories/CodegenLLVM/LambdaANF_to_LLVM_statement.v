@@ -23,7 +23,7 @@ From ExtLib Require Import Structures.Monads.
 From CertiRocq.LambdaANF Require Import term term_util eval identifiers.
 From CertiRocq.Common Require Import AstCommon.
 From CertiRocq.CodegenLLVM Require Import LambdaANF_to_LLVM Flatten.
-From CertiRocq.CodegenLLVM Require LLVM_fragment.
+From CertiRocq.CodegenLLVM Require LLVM_fragment Hoist.
 
 From Vellvm Require Import
   Utils Syntax Params
@@ -52,10 +52,12 @@ Definition ord_of (cenv : ctor_env) (t : ctor_tag) : N :=
 Definition arity_of (cenv : ctor_env) (t : ctor_tag) : N :=
   match M.get t cenv with Some info => ctor_arity info | None => 0%N end.
 
-(** Same as [LambdaANF_to_LLVM_Wrapper] in [CodegenLLVM/toplevel.v]. *)
+(** What [LambdaANF_to_LLVM_Wrapper] in [CodegenLLVM/toplevel.v] emits: the
+    flattened module with the static allocas of each function's entry block
+    moved to its front ([Hoist.hoist_prog]). *)
 Definition emitted (cenv : ctor_env) (prim_of : positive -> option (string * bool))
            (e : term.exp) : LLprog :=
-  flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) prim_of e).
+  Hoist.hoist_prog (flatten_prog (compile_prog (ord_of cenv) (arity_of cenv) prim_of e)).
 
 (* ------------------------------------------------------------------ *)
 (** ** Reading Vellvm memory *)

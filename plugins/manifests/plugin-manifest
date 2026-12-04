@@ -341,6 +341,7 @@ StringUtil :: plugin
 ShowAST :: plugin
 Traversal :: plugin
 Flatten :: plugin
+Hoist :: plugin
 LambdaANF_to_LLVM :: plugin
 LLVM_fragment :: plugin
 Serialize :: plugin

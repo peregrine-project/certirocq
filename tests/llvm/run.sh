@@ -37,6 +37,8 @@
 # For each test foo.v (which defines [prog] and says
 # [CertiRocq Compile LLVM prog.]):
 #   1. rocq c foo.v with the locally built plugin     -> _build/foo.ll
+#      ../llvm-corpus/check_entry_allocas.py checks that the allocas of every
+#      entry block come first (ALLOCA-ORDER; ALLOCA_CHECK=0 skips the check)
 #   2. Rocq computes the expected S-expression:
 #        Redirect "..." Eval vm_compute in (to_sexp prog)   -> _build/foo.expected
 #   3. clang prelude.ll foo.ll llvm_main.c gc_stack.c prim_int63.c -> _build/foo[.MODE]
@@ -54,7 +56,8 @@
 #
 # Environment: SWITCH (opam switch, default the current one), CLANG (default clang),
 # TIMEOUT (seconds per run, default 300), CERTIROCQ_STACK_MB (see llvm_main.c),
-# LOG_NURSERY (checked-small, default 12), XFAIL (expected failures).
+# LOG_NURSERY (checked-small, default 12), XFAIL (expected failures),
+# ALLOCA_CHECK (0: do not check the placement of entry-block allocas).
 
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -65,6 +68,7 @@ TIMEOUT="${TIMEOUT:-300}"
 LOG_NURSERY="${LOG_NURSERY:-13}"
 XFAIL="${XFAIL-c07 c13 c15}"
 NOGC="${NOGC-c00 c06 c12}"
+ALLOCA_CHECK="${ALLOCA_CHECK-1}"
 B="$HERE/_build"
 CORPUS="$ROOT/tests/llvm-corpus"
 mkdir -p "$B" "$B/corpus"
@@ -218,6 +222,10 @@ for t in "$@"; do
     echo " ROCQ-FAIL (see _build/$n.rocq.log)"; FAILS=$((FAILS+1)); continue
   fi
   mv -f "$HERE/CertiRocq.$lib.$n.prog.ll" "$B/$n.ll"
+  # the allocas of every entry block come first (CodegenLLVM/Hoist.v)
+  if [ "$ALLOCA_CHECK" != 0 ] && ! python3 "$CORPUS/check_entry_allocas.py" "$B/$n.ll" > "$B/$n.allocas.log" 2>&1; then
+    printf ' ALLOCA-ORDER(_build/%s.allocas.log)' "$n"; FAILS=$((FAILS+1))
+  fi
   { cat "$HERE/prelude.ll"; prim_decls "$B/$n.ll"; cat "$B/$n.ll"; } > "$B/$n.full.ll"
   # 2. expected value, computed by Rocq (corpus: else the EXPECTED: line)
   cat > "$B/expect_$n.v" <<EOR
