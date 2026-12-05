@@ -109,8 +109,8 @@ let register (prims : prim list) (imports : import list) : unit =
   (* Feedback.msg_debug Pp.(str"Prims: " ++ prlist_with_sep spc (fun ((x, y), wt) -> str (string_of_bytestring y)) (fst newr)); *)
   Lib.add_leaf (global_registers_input newr)
 
-let get_global_prims () = fst !global_registers
-let get_global_includes () = snd !global_registers
+let get_global_prims () = fst (!global_registers)
+let get_global_includes () = snd (!global_registers)
 
 (* Extract Inductive *)
 
@@ -121,7 +121,7 @@ let global_inductive_registers_name = "certirocq-extract-inductive-registration"
 
 let cache_inductive_registers inds =
   let inds' = !global_inductive_registers in
-  global_inductive_registers := inds @ inds'
+  global_inductive_registers := (inds @ inds')
 
 let global_inductive_registers_input =
   let open Libobject in
@@ -144,7 +144,7 @@ let global_inlining_registers_name = "certirocq-inlining-registration"
 
 let cache_inlining_registers csts =
   let csts' = !global_inlining_registers in
-  global_inlining_registers := Kernames.KernameSet.union csts csts'
+  global_inlining_registers := (Kernames.KernameSet.union csts csts')
 
 let global_inlining_registers_input =
   let open Libobject in
@@ -167,7 +167,7 @@ let global_inductive_constant_registers_name = "certirocq-inductive-constants-re
 
 let cache_inductive_constant_registers inds =
   let inds' = !global_inductive_constant_registers in
-  global_inductive_constant_registers := inds @ inds'
+  global_inductive_constant_registers := (inds @ inds')
 
 let global_inductive_constant_registers_input =
   let open Libobject in
@@ -503,7 +503,7 @@ module CompileFunctor (CI : CompilerInterface) = struct
 
   let compiler_executable debug =
     match get_c_compiler () with
-    | None -> find_executable debug "which gcc || which clang-11"
+    | None -> find_executable debug "command -v clang || command -v clang-11 || command -v gcc"
     | Some s -> s
 
   let ocamlfind_executable debug =
@@ -528,13 +528,23 @@ module CompileFunctor (CI : CompilerInterface) = struct
     done;
     ignore (Unix.close_process_full (stdout, stdin, stderr))
 
+  (* The runtime is installed next to the CertiRocq.Plugin library, which need not be in
+     Rocq's own user-contrib (e.g. with Nix, where each package has its own prefix). *)
   let runtime_dir () =
-    let open Boot in
-    let env = Env.init_with ~coqlib:None  in
-    Path.relative (Path.relative (Path.relative (Env.user_contrib env) "CertiRocq") "Plugin") "runtime"
+    let plugin_dir = Libnames.dirpath_of_string "CertiRocq.Plugin" in
+    let in_load_path =
+      List.map (fun lp -> Filename.concat (Loadpath.physical lp) "runtime")
+        (Loadpath.find_with_logical_path plugin_dir)
+    in
+    match List.find_opt Sys.file_exists in_load_path with
+    | Some dir -> dir
+    | None ->
+      let open Boot in
+      let env = Env.init_with ~coqlib:None in
+      Path.(to_string (relative (relative (relative (Env.user_contrib env) "CertiRocq") "Plugin") "runtime"))
 
   let make_rt_file na =
-    Boot.Env.Path.(to_string (relative (runtime_dir ()) na))
+    Filename.concat (runtime_dir ()) na
 
   let compile_C ~opaque_access opts gr imports =
     let () = compile_only ~opaque_access opts gr imports in
@@ -547,7 +557,7 @@ module CompileFunctor (CI : CompilerInterface) = struct
     let rt_dir = runtime_dir () in
     let cmd =
         Printf.sprintf "%s -fPIC -Wno-everything -O2 -fomit-frame-pointer -g -I %s -I %s -c -o %s %s"
-          compiler opts.build_dir (Boot.Env.Path.to_string rt_dir) (name ^ ".o") (name ^ ".c")
+          compiler opts.build_dir rt_dir (name ^ ".o") (name ^ ".c")
     in
     let importso =
       let oname s =
@@ -570,7 +580,7 @@ module CompileFunctor (CI : CompilerInterface) = struct
     | Unix.WEXITED 0 ->
       let linkcmd =
         Printf.sprintf "%s -fPIC -Wno-everything -g -L %s -L %s -o %s %s %s %s"
-          compiler opts.build_dir (Boot.Env.Path.to_string rt_dir) name gc_stack_o (name ^ ".o") importso
+          compiler opts.build_dir rt_dir name gc_stack_o (name ^ ".o") importso
       in
       debug_msg debug (Printf.sprintf "Executing command: %s" linkcmd);
       (match Unix.system linkcmd with
@@ -621,7 +631,7 @@ module CompileFunctor (CI : CompilerInterface) = struct
       let hnf = Reductionops.whd_all env sigma ty in
       let hd, args = EConstr.decompose_app sigma hnf in
       match EConstr.kind sigma hd with
-      | Const (c, u) when Environ.is_primitive_type env c ->
+      | Constr.Const (c, u) when Environ.is_primitive_type env c ->
         IsPrimitive (c, EConstr.EInstance.kind sigma u, CArray.map_to_list EConstr.Unsafe.to_constr args)
       | _ -> CErrors.user_err
         Pp.(str"Cannot reify values of non-inductive or non-primitive type: " ++
@@ -686,7 +696,7 @@ module CompileFunctor (CI : CompilerInterface) = struct
     | IsInductive (hd, u, args) ->
       let open Inductive in
       let open Inductiveops in
-      let qhd = match Metarocq_template_plugin.Ast_quoter.quote_global_reference (IndRef hd) with Metarocq_template_plugin.Kernames.IndRef i -> (Obj.magic i : Kernames.inductive) | _ -> assert false in
+      let qhd = match Metarocq_template_plugin.Ast_quoter.quote_global_reference (Names.GlobRef.IndRef hd) with Metarocq_template_plugin.Kernames.IndRef i -> (Obj.magic i : Kernames.inductive) | _ -> assert false in
       let spec = lookup_mind_specif env hd in
       let npars = inductive_params spec in
       let params, _indices = CList.chop npars args in
@@ -784,7 +794,7 @@ module CompileFunctor (CI : CompilerInterface) = struct
     let rt_dir = runtime_dir () in
     let cmd =
         Printf.sprintf "%s -fPIC -Wno-everything %s -I %s -I %s -c -o %s %s"
-          compiler c_flags opts.build_dir (Boot.Env.Path.to_string rt_dir) (Filename.remove_extension c_driver ^ ".o") c_driver
+          compiler c_flags opts.build_dir rt_dir (Filename.remove_extension c_driver ^ ".o") c_driver
     in
     let importso =
       let oname s =

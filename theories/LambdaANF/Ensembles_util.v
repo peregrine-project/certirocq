@@ -1347,8 +1347,13 @@ Proof.
 Qed.
 
 (* TODO move *)
+(* [map] is taken at [B -> Prop], which is [Ensemble B] unfolded: at
+   [Ensemble B] it would add the global constraint
+   [Ensembles.u0 <= ListDef.Map.u1], which with the constraints of parseque
+   (coq-wasm) and of Vellvm's memory model closes a universe cycle, so that
+   [CodegenWasm] and Vellvm's semantics could not be loaded together. *)
 #[global] Instance Decidable_map_UnionList {A B : Type} (f : A -> Ensemble B) (H : forall x, Decidable (f x)) l :
-  Decidable (Union_list (map f l)).
+  Decidable (Union_list (@map A (B -> Prop) f l)).
 Proof.
   induction l; constructor.
   - intros x; right; intros Hc; inv Hc.

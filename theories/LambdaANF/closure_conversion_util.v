@@ -1299,7 +1299,7 @@ Section Closure_conversion_util.
       eapply Union_Included; [| now xsets ].
       eapply Union_Included; [| now xsets ]. xsets.
     - eapply project_var_occurs_free_ctx_Included_no_env; eauto.
-      normalize_occurs_free... now sets. now sets.
+      normalize_occurs_free. now sets. now sets.
 
       Unshelve. exact (Empty_set _).
   Qed.
@@ -1318,6 +1318,7 @@ Section Closure_conversion_util.
     (Hun : fundefs_names_unique e) :
     occurs_free (C |[ e' ]|) \subset Scope.
 
+  Proof.
     eapply Included_trans. eapply Closure_conversion_occurs_free_toplevel_aux. eassumption.
     eassumption. eassumption. repeat normalize_sets. do 2 rewrite Setminus_Empty_set_abs_r at 1.
     repeat normalize_sets. rewrite image_Empty_set.

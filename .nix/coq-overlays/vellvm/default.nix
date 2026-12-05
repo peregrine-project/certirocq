@@ -12,14 +12,15 @@
 
 mkCoqDerivation {
   pname = "vellvm";
-  owner = "vellvm";
+  owner = "peregrine-project";
   repo = "vellvm";
 
   inherit version;
   # The LLVM backend needs Vellvm's current AST (CONV_Impure), which no
-  # release contains yet. Same commit as the pin-depends of
-  # rocq-certirocq.opam and the vellvm/ submodule.
-  defaultVersion = "b63a28a0a36cbae73a454d99a97bb8171568343e";
+  # release contains yet; the rocq-9.2 branch of the fork adds two changes
+  # for Rocq 9.2. Same commit as the pin-depends of rocq-certirocq.opam and
+  # the vellvm/ submodule.
+  defaultVersion = "d4a966f55d996add6553f9a8a0b1de3412c9ee0e";
 
   # Vellvm has no ML plugin of its own, but it loads Equations' plugin,
   # which Rocq 9 finds through findlib; mlPlugin puts findlib in the build.

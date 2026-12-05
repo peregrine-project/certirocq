@@ -81,7 +81,7 @@ let fix_constraint_set cstrs =
 
 let fix_term (p : Ast0.term) : Ast0.term =
   let open List in
-  let rec aux p = 
+  let rec aux p =
   match p with
   | Coq_tRel _ | Coq_tVar _ -> p
   | Coq_tConst (kn, u) -> Coq_tConst (kn, fix_instance u)

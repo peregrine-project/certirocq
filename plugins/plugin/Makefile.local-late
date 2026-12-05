@@ -1,9 +1,0 @@
-certirocq_plugin.cmxa: certirocq_plugin.cmx ../../runtime/get_ordinal.o
-	$(HIDE)$(TIMER) $(CAMLOPTLINK) ../../runtime/get_ordinal.o $(CAMLDEBUG) $(CAMLFLAGS) $(FINDLIBPKGS) -a -o $@ $<
-
-g_certirocq.ml: g_certirocq.mlg ../common/certirocq_commands.mlg
-	$(SHOW)'CPP+COQPP $<'
-	$(HIDE)cpp -traditional-cpp -P $< > $(@:.ml=.cpp.mlg) && \
-		$(COQPP) $(@:.ml=.cpp.mlg) && \
-		mv $(@:.ml=.cpp.ml) $@ && \
-		rm -f $(@:.ml=.cpp.mlg)

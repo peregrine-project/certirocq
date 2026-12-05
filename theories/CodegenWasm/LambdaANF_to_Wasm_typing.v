@@ -22,6 +22,8 @@ From Stdlib Require Import List.
 Import LambdaANF.toplevel.
 Import ListNotations.
 Import seq ssreflect.
+(* MathComp 2.6 no longer sets this option, which the proofs below rely on *)
+Set SsrOldRewriteGoalsOrder.
 
 Section FUNCTION_BODY_TYPING.
 
