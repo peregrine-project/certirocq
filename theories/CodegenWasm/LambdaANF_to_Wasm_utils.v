@@ -26,6 +26,8 @@ Import Common.compM Common.Pipeline_utils.
 Import bytestring.
 Import ExtLib.Structures.Monad MonadNotation.
 Import ssreflect ssrbool eqtype.
+(* MathComp 2.6 no longer sets this option, which the proofs below rely on *)
+Set SsrOldRewriteGoalsOrder.
 Import Wasm_int.
 
 Import ListNotations.

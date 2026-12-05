@@ -21,6 +21,8 @@ From Wasm Require Import
 Import Lia.
 Import Relations.Relation_Operators.
 Import ssreflect eqtype.
+(* MathComp 2.6 no longer sets this option, which the proofs below rely on *)
+Set SsrOldRewriteGoalsOrder.
 Import LambdaANF.term compM.
 Import ListNotations.
 Import seq.

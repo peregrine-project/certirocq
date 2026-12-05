@@ -19,6 +19,8 @@ From CertiRocq Require Import
 From MetaRocq.Utils Require Import bytestring MRString.
 
 Import MonadNotation compM ssreflect.
+(* MathComp 2.6 no longer sets this option, which the proofs below rely on *)
+Set SsrOldRewriteGoalsOrder.
 
 (* ***** RESTRICTIONS ON lANF EXPRESSIONS ****** *)
 Definition max_function_args := 100%Z.       (* should be possible to vary without breaking much *)

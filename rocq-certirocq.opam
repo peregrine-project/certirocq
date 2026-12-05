@@ -1,5 +1,5 @@
 opam-version: "2.0"
-version: "dev+9.0"
+version: "dev"
 maintainer: "The CertiRocq Team"
 homepage: "https://certirocq.org/"
 dev-repo: "git+https://github.com/CertiRocq/certirocq"
@@ -19,38 +19,38 @@ authors: ["Andrew Appel"
   ]
 license: "MIT"
 build: [
-  ["bash" "./configure.sh"]
-  [make "-j%{jobs}%" "all"]
-  [make "-j%{jobs}%" "plugins"]
-  [make "-j%{jobs}%" "bootstrap"]
-]
-install: [
-  [make "install"]
+  ["dune" "subst"] {dev}
+  ["dune" "build" "-p" name "-j" jobs]
 ]
 depends: [
   "ocaml" {>= "4.13"}
+  "dune" {>= "3.23"}
   "conf-clang"
+  "conf-gmp"
   "stdlib-shims"
-  "coq" {>= "9.1" & < "9.2~"}
-  "coq-compcert" {= "3.17"}
-  "rocq-equations" {= "1.3.1+9.1"}
-  "rocq-metarocq-erasure-plugin" {>= "1.5.1"}
-  "rocq-metarocq-safechecker-plugin" {>= "1.5.1"}
-  "coq-ext-lib" {>= "0.12"}
+  "rocq-core" {>= "9.2" & < "9.3~"}
+  "rocq-stdlib"
+  "coq-compcert" {>= "3.18"}
+  "rocq-equations" {= "1.3.2+9.2"}
+  "rocq-metarocq-erasure-plugin" {>= "1.5.1+9.2"}
+  "rocq-metarocq-safechecker-plugin" {>= "1.5.1+9.2"}
+  "coq-ext-lib" {>= "0.13"}
   "coq-wasm" {>= "2.2.1"}
-  "rocq-mathcomp-ssreflect" {< "2.6~"}
+  "rocq-mathcomp-ssreflect"
   "rocq-vellvm" {> "3.0.20260707"}
 ]
 # The LLVM backend (theories/CodegenLLVM) needs Vellvm's current AST
 # (CONV_Impure), which no Vellvm release contains yet. This pin, the
-# vellvm/ submodule and .nix/coq-overlays/vellvm name the same commit;
-# replace them by a version constraint once Vellvm tags a release that
-# includes it.
+# vellvm/ submodule and .nix/coq-overlays/vellvm name the same commit:
+# the rocq-9.2 branch of peregrine-project/vellvm, Vellvm b63a28a0 with
+# two changes for Rocq 9.2 (DynamicValues requires BinInt; the opam
+# bounds admit rocq-core and rocq-stdlib 9.2). Replace them by a version
+# constraint once Vellvm tags a release that includes both.
 pin-depends: [
-  ["rocq-vellvm.dev" "git+https://github.com/vellvm/vellvm.git#b63a28a0a36cbae73a454d99a97bb8171568343e"]
+  ["rocq-vellvm.dev" "git+https://github.com/peregrine-project/vellvm.git#d4a966f55d996add6553f9a8a0b1de3412c9ee0e"]
 ]
 
-synopsis: "A Verified Compiler for Gallina, Written in Gallina "
+synopsis: "A Verified Compiler for Gallina, Written in Gallina"
 url {
   git: "https://github.com/CertiRocq/certirocq.git"
 }

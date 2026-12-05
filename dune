@@ -1,0 +1,2 @@
+; Vellvm, a git submodule pinned for the LLVM back end, is built and installed on its own
+(dirs :standard \ vellvm)

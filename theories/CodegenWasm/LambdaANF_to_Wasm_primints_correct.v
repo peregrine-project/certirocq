@@ -26,6 +26,8 @@ From Wasm Require Import
   type_preservation properties common numerics.
 
 Import ssreflect eqtype ssrbool eqtype.
+(* MathComp 2.6 no longer sets this option, which the proofs below rely on *)
+Set SsrOldRewriteGoalsOrder.
 Import LambdaANF.toplevel LambdaANF.term compM.
 Import bytestring.
 Import ExtLib.Structures.Monad MonadNotation.
@@ -145,8 +147,8 @@ End LambdaANF_PRIMITIVE_WRAPPERS.
 
 Section PRIMITIVE_TRANSLATION_CORRECT.
 
-Notation i32_glob gidx := (In gidx [ glob_result ; glob_out_of_mem ; glob_mem_ptr ; glob_cap ]).
-Notation i64_glob gidx := (In gidx [ glob_tmp1 ; glob_tmp2 ; glob_tmp3 ; glob_tmp4 ]).
+Abbreviation i32_glob gidx := (In gidx [ glob_result ; glob_out_of_mem ; glob_mem_ptr ; glob_cap ]).
+Abbreviation i64_glob gidx := (In gidx [ glob_tmp1 ; glob_tmp2 ; glob_tmp3 ; glob_tmp4 ]).
 
 
 Variable cenv:LambdaANF.term.ctor_env.

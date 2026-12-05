@@ -1,0 +1,2 @@
+; Experimental intermediate language with its own _CoqProject, not built
+(dirs :standard \ LLIR)
